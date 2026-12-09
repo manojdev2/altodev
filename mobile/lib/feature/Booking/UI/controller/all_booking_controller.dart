@@ -436,6 +436,41 @@ class AllBookingController extends GetxController {
     return null;
   }
 
+  /// GET /api/v1/ChargingSession/{sessionId}/extend-options
+  /// Extension prices worked out by the backend from the station's hourly
+  /// price. Null when they can't be loaded; the app then doesn't guess.
+  Future<List<extend_model.Options>?> fetchExtendOptions(String sessionId) async {
+    final res = await _net.getRequest('/api/v1/ChargingSession/$sessionId/extend-options');
+    if (!(res.isSuccess && res.statusCode == 200)) return null;
+    final data = (res.responseData ?? {})['data'];
+    final raw = data is Map ? data['options'] : null;
+    if (raw is! List) return null;
+    final options = raw
+        .whereType<Map>()
+        .map((o) => extend_model.Options.fromJson(Map<String, dynamic>.from(o)))
+        .where((o) => (o.mins ?? 0) > 0 && o.cost != null)
+        .toList();
+    return options.isEmpty ? null : options;
+  }
+
+  /// POST /api/v1/ChargingSession/{sessionId}/share
+  /// Returns the public live-status link, or null with [shareError] set.
+  String? shareError;
+  Future<String?> createShareLink(String sessionId) async {
+    shareError = null;
+    final res = await _net.postRequest('/api/v1/ChargingSession/$sessionId/share');
+    if (res.isSuccess && (res.statusCode == 200 || res.statusCode == 201)) {
+      final data = (res.responseData ?? {})['data'];
+      final url = data is Map ? data['url'] : null;
+      if (url is String && url.startsWith('http')) return url;
+      shareError = "Sharing isn't set up on the server yet.";
+      return null;
+    }
+    final msg = (res.responseData is Map) ? res.responseData!['message'] : null;
+    shareError = msg is String && msg.isNotEmpty ? msg : 'Could not create a share link. Please try again.';
+    return null;
+  }
+
   // ══════════════════════════════════════════════════════════════════════════════
   // STOP CHARGING
   // ══════════════════════════════════════════════════════════════════════════════

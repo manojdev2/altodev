@@ -8,9 +8,11 @@ import 'package:evcharg/app/wtext.dart';
 import 'package:evcharg/core/service/utils/currency_helper.dart';
 import 'package:evcharg/feature/Booking/UI/controller/all_booking_controller.dart';
 import 'package:evcharg/feature/Booking/UI/screen/Charging_Stopped_screen.dart';
+import 'package:evcharg/feature/Booking/model/extend_session_model.dart' as extend_model;
 import 'package:flutter/material.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:get/get.dart';
+import 'package:share_plus/share_plus.dart';
 
 class ChargingScreen extends StatefulWidget {
   final String bookingId;
@@ -43,6 +45,8 @@ class _ChargingScreenState extends State<ChargingScreen> {
   String _chargingStatus = 'Charging';
   bool _canStop = true;
   bool _canExtend = true;
+  bool _loadingExtendOptions = false;
+  bool _sharing = false;
 
   @override
   void initState() {
@@ -93,29 +97,67 @@ class _ChargingScreenState extends State<ChargingScreen> {
     super.dispose();
   }
 
-  // ── Extend Session bottom sheet ──
-  void _showExtendSheet() {
-    // Show bottom sheet directly with fallback options
-    _showExtendSheetUI([]);
+  // ── Share live status ──
+  // Creates (or reuses) a public link to this charge and opens the phone's
+  // share sheet. The page shows battery, energy and ready-by time, with no
+  // name, phone or plate.
+  Future<void> _shareStatus(BuildContext anchor) async {
+    if (_sharing || widget.sessionId.isEmpty) return;
+    final box = anchor.findRenderObject() as RenderBox?;
+    final origin = box != null ? box.localToGlobal(Offset.zero) & box.size : null;
+    setState(() => _sharing = true);
+    final url = await _controller.createShareLink(widget.sessionId);
+    if (!mounted) return;
+    setState(() => _sharing = false);
+    if (url == null) {
+      Get.snackbar(
+        'Error',
+        _controller.shareError ?? 'Could not create a share link.',
+        snackPosition: SnackPosition.BOTTOM,
+        backgroundColor: Colors.red.shade100,
+        colorText: Colors.red.shade900,
+        margin: EdgeInsets.all(16.w),
+      );
+      return;
+    }
+    await SharePlus.instance.share(ShareParams(
+      text: 'Follow my EV charging live: $url',
+      subject: 'My charging status',
+      sharePositionOrigin: origin,
+    ));
   }
 
-  void _showExtendSheetUI(List<dynamic> apiOptions) {
-    // Build options list: from API or fallback
-    final List<({String label, int mins, int cost})> options;
-    if (apiOptions.isNotEmpty) {
-      options = apiOptions.map<({String label, int mins, int cost})>((o) => (
-        label: (o.label as String?) ?? 'Extend For ${(o.mins as int?) ?? 0} Min',
-        mins: (o.mins as int?) ?? 0,
-        cost: (o.cost as int?) ?? 0,
-      )).toList();
-    } else {
-      options = [
-        (label: 'Extend For 10 Min', mins: 10, cost: 40),
-        (label: 'Extend For 20 Min', mins: 20, cost: 70),
-        (label: 'Extend For 30 Min', mins: 30, cost: 100),
-        (label: 'Extend For 50 Min', mins: 50, cost: 120),
-      ];
+  // ── Extend Session bottom sheet ──
+  // Prices come from the backend (station's hourly price plus tax). If they
+  // can't be loaded the sheet isn't shown, rather than showing made-up prices.
+  Future<void> _showExtendSheet() async {
+    if (_loadingExtendOptions) return;
+    setState(() => _loadingExtendOptions = true);
+    final options = await _controller.fetchExtendOptions(widget.sessionId);
+    if (!mounted) return;
+    setState(() => _loadingExtendOptions = false);
+    if (options == null) {
+      Get.snackbar(
+        'Error',
+        "Couldn't load extension prices. Please try again.",
+        snackPosition: SnackPosition.BOTTOM,
+        backgroundColor: Colors.red.shade100,
+        colorText: Colors.red.shade900,
+        margin: EdgeInsets.all(16.w),
+      );
+      return;
     }
+    _showExtendSheetUI(options);
+  }
+
+  void _showExtendSheetUI(List<extend_model.Options> apiOptions) {
+    final List<({String label, int mins, int cost})> options = apiOptions
+        .map<({String label, int mins, int cost})>((o) => (
+              label: o.label ?? 'Extend For ${o.mins ?? 0} Min',
+              mins: o.mins ?? 0,
+              cost: o.cost ?? 0,
+            ))
+        .toList();
 
     int selected = options.length > 2 ? 2 : 0;
     bool isLoading = false;
@@ -467,7 +509,22 @@ class _ChargingScreenState extends State<ChargingScreen> {
                               fontWeight: FontWeight.w700),
                         ),
                       ),
-                      SizedBox(width: 22.w),
+                      Builder(
+                        builder: (btnCtx) => GestureDetector(
+                          onTap: () => _shareStatus(btnCtx),
+                          child: Semantics(
+                            label: 'Share live status',
+                            button: true,
+                            child: _sharing
+                                ? SizedBox(
+                                    width: 22.sp,
+                                    height: 22.sp,
+                                    child: CircularProgressIndicator(strokeWidth: 2, color: R.color.darkNavy),
+                                  )
+                                : Icon(Icons.share_outlined, color: R.color.darkNavy, size: 22.sp),
+                          ),
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -594,9 +651,21 @@ class _ChargingScreenState extends State<ChargingScreen> {
                   fontSize: 15.sp,
                   fontWeight: FontWeight.w600,
                   decorationType: DecorationType.stroke,
-                  onPressed: _canExtend ? _showExtendSheet : null,
+                  onPressed: _canExtend && !_loadingExtendOptions ? _showExtendSheet : null,
                 ),
-                SizedBox(height: 16.h),
+                SizedBox(height: 4.h),
+                Builder(
+                  builder: (btnCtx) => TextButton.icon(
+                    onPressed: _sharing ? null : () => _shareStatus(btnCtx),
+                    icon: Icon(Icons.share_outlined, size: 18.sp, color: R.color.darkNavy),
+                    label: WText(
+                        text: _sharing ? 'Creating link...' : 'Share live status',
+                        color: R.color.darkNavy,
+                        fontSize: 14.sp,
+                        fontWeight: FontWeight.w600),
+                  ),
+                ),
+                SizedBox(height: 8.h),
               ],
             ),
           ),

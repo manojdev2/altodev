@@ -51,6 +51,7 @@ dependencies:
   flutter_sslcommerz: ^3.0.1
   flutter_launcher_icons: ^0.14.4
   flutter_secure_storage: ^9.2.2
+  share_plus: ^12.0.2
 
 
 
